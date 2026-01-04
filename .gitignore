@@ -60,4 +60,16 @@ call_model.py
 app_package_name.py
 
 .claude/
-.venv
+.env
+
+# Next.js (web/)
+web/.next/
+web/node_modules/
+web/.turbo/
+web/out/
+web/.env.local
+web/tsconfig.tsbuildinfo
+
+# Web run history (generated)
+docs/deploy/web_runs/**
+docs/deploy/batch_app_test/**

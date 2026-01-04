@@ -1,0 +1,1413 @@
+#!/usr/bin/env python3
+"""
+Batch app tester for HarmonyOS (HDC) that saves runs in the same format as the Web UI.
+
+Output format (per run):
+  docs/deploy/web_runs/<run_id>/
+    meta.json
+    events.ndjson
+    files/step-0001.png
+
+This script:
+  - launches each app by bundleName via `hdc shell aa start ...`
+  - runs 10 low-duplication, scenario-covering tasks per app
+  - uses PhoneAgent loop (OpenAI-compatible backend)
+  - max_steps defaults to 20, delays defaults to 0 second
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import random
+import re
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+
+HARMONY_OS_APPS: list[str] = [
+    # Shopping & E-commerce
+    "com.jd.hm.mall",
+    "com.xunmeng.pinduoduo.hos",
+    "com.taobao.taobao4hmos",
+    "com.tmall.tmall4hmos",
+    "com.vip.hosapp",
+    "com.dewu.hos",
+    "com.taobao.idlefish4ohos",
+    "com.zhuanzhuan.hmoszz",
+    "com.alibaba.wireless_hmos",
+    "cn.samsclub.hm.app",
+    "com.wudaokou.hippo_hmos",
+    "com.100mi.ddmc",
+    "cn.damai.hongmeng",
+    # Finance & Banking
+    "com.alipay.mobile.client",
+    "com.icbc.harmonyclient",
+    "com.ccb.mobilebank.hm",
+    "com.bankabc.openharmonyapp.release",
+    "com.cmbchina.harmony",
+    "com.psbc.mbank.hm",
+    "com.usb.right",
+    "com.pingan.oharm.carowner",
+    # Social & Communication
+    "com.sina.weibo.stage",
+    "com.tencent.mqq",
+    "com.xingin.xhs_hos",
+    "com.larus.nova.hm",
+    "com.baidu.baiduapp",
+    "com.zhihu.hmos",
+    "cn.icheny.wechat",
+    # Office & Productivity
+    "com.dingtalk.hmos",
+    "com.ss.feishu",
+    "com.tencent.meeting.app",
+    "cn.wps.mobileoffice.hap",
+    "com.tencent.docsohos",
+    "com.baidu.netdisk.hmos",
+    "com.qihoo.hms.browser",
+    "com.quark.ohosbrowser",
+    "com.uc.mobile",
+    "com.hos.moonshot.kimichat",
+    "com.tianyancha.skyeye.hm",
+    # Video, Music & Entertainment
+    "com.ss.hm.ugc.aweme",
+    "com.kuaishou.hmapp",
+    "yylx.danmaku.bili",
+    "com.tencent.videohm",
+    "com.qiyi.video.hmy",
+    "com.youku.next",
+    "com.cctv.yangshipin.app.harmonyp",
+    "com.cmcc.cmvideohm",
+    "com.taobao.taobaolive4hmos",
+    "com.tencent.hm.qqmusic",
+    "com.kugou.hmmusic",
+    "com.luna.hm.music",
+    "com.ximalaya.ting.xmharmony",
+    "com.xs.fm.next",
+    "com.hm.cat.readall",
+    "com.dragon.read.next",
+    "com.qimao.novel",
+    "com.taobao.movie.hongmeng",
+    # Life & Local Services
+    "com.sankuai.hmeituan",
+    "com.meituan.takeaway",
+    "me.ele.eleme",
+    "com.sankuai.dianping",
+    "com.wuba.life",
+    "com.beike.hongmeng",
+    "com.anjuke.home",
+    "com.cainiao.cainiao4hmos",
+    "com.lucky.luckincoffee",
+    "com.yumc.kfc.superapp",
+    "com.sunboxsoft.charge.institute.hmos",
+    # Travel & Transport
+    "com.amap.hmapp",
+    "com.tencent.mtthm",
+    "com.sdu.didi.hmos.psnger",
+    "com.ctrip.harmonynext",
+    "com.qunar.hos",
+    "com.tongcheng.hmos",
+    "com.fliggy.hmos",
+    "com.kanyun.hos.leo",
+    "com.kanyun.hos.solar",
+    "com.umetrip.hm.app",
+    "com.htinns.application",
+    "com.droi.tong",
+    "com.easy.hmos.abroad",
+    # News & Information
+    "com.ss.hm.article.news",
+    "com.tencent.hm.news",
+    "com.sina.news.hm.next",
+    "com.ss.dcar.auto",
+    "com.autohome.main",
+    "com.yiche.autoeasyh",
+    "com.hupu.heroes",
+    "com.zhibo8.hmclient",
+    # Photo & Video Editing
+    "com.meitu.meitupic",
+    "com.meitu.beautycam",
+    "com.app.xt.retouch",
+    "com.lemon.hm.lv",
+    "com.jinrishuiyinxiangji.camera",
+    # Education
+    "com.zuoyebang.homework",
+    "com.kuaiduizuoye.hm",
+    "com.baicizhan.bcz.hm",
+    "com.hm.youdao",
+    "com.ihuman.words",
+    "com.jiaxiao.driveharmony",
+    "com.sinyee.babybus.recommendapp.hos",
+    # Tools & System
+    "com.xunlei.thunder",
+    "com.wifiservice.portallogin",
+    "com.liuzh.deviceinfo.hmos",
+    "com.sinovatech.unicom.ha",
+    "com.cmcc.DigitalHome",
+]
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def ensure_repo_on_syspath() -> None:
+    # When executed as `python scripts/batch_harmony_app_tester.py`, sys.path[0] is `scripts/`.
+    # Ensure repo root is importable so local `phone_agent/` is used.
+    repo_root = str(REPO_ROOT)
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+
+
+def load_dotenv(path: str = ".env") -> None:
+    if not os.path.exists(path):
+        return
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("export "):
+                    line = line[len("export ") :].lstrip()
+                if "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                key = key.strip()
+                value = value.strip().strip('"').strip("'")
+                if key and key not in os.environ:
+                    os.environ[key] = value
+    except Exception:
+        return
+
+
+def now_ts() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def iso_now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def normalize_bundle(bundle: str) -> str:
+    return bundle.strip()
+
+
+def safe_run_id(s: str) -> str:
+    # Keep compatible with web history routes: /^[a-zA-Z0-9._-]+$/
+    s = re.sub(r"[^a-zA-Z0-9._-]+", "_", s)
+    s = re.sub(r"_+", "_", s).strip("_")
+    return s or "run"
+
+
+def make_run_id(bundle: str, task_index: int) -> str:
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    rand = f"{random.randrange(0, 16**6):06x}"
+    return safe_run_id(f"{ts}_{rand}_{bundle}_t{task_index:02d}")
+
+
+def write_json(path: Path, obj: Any) -> None:
+    path.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def append_ndjson(path: Path, obj: Any) -> None:
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(obj, ensure_ascii=False) + "\n")
+
+
+def decode_base64_to_file(b64: str, out_path: Path) -> None:
+    out_path.write_bytes(base64.b64decode(b64))
+
+
+def hdc_cmd(device_id: str | None, *args: str) -> list[str]:
+    cmd = ["hdc"]
+    if device_id:
+        cmd += ["-t", device_id]
+    cmd += list(args)
+    return cmd
+
+
+def launch_by_bundle(bundle: str, device_id: str | None, ability: str | None = None, delay_s: float = 1.0) -> dict[str, Any]:
+    ability = ability or "EntryAbility"
+    cmd1 = hdc_cmd(device_id, "shell", "aa", "start", "-b", bundle, "-a", ability)
+    try:
+        r1 = subprocess.run(cmd1, capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired as e:
+        return {
+            "ok": False,
+            "cmd": cmd1,
+            "returncode": None,
+            "stdout": (e.stdout or "") if isinstance(e.stdout, str) else "",
+            "stderr": f"launch_timeout_20s",
+        }
+    if r1.returncode == 0:
+        time.sleep(delay_s)
+        return {
+            "ok": True,
+            "cmd": cmd1,
+            "returncode": r1.returncode,
+            "stdout": r1.stdout,
+            "stderr": r1.stderr,
+        }
+
+    # Fallback: some systems may accept starting without explicit ability.
+    cmd2 = hdc_cmd(device_id, "shell", "aa", "start", "-b", bundle)
+    try:
+        r2 = subprocess.run(cmd2, capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired as e:
+        return {
+            "ok": False,
+            "cmd": cmd2,
+            "returncode": None,
+            "stdout": (e.stdout or "") if isinstance(e.stdout, str) else "",
+            "stderr": f"launch_timeout_20s",
+        }
+    time.sleep(delay_s)
+    return {
+        "ok": r2.returncode == 0,
+        "cmd": cmd2 if r2.returncode == 0 else cmd1,
+        "returncode": r2.returncode,
+        "stdout": (r1.stdout or "") + (r2.stdout or ""),
+        "stderr": (r1.stderr or "") + (r2.stderr or ""),
+        "attempts": [
+            {"cmd": cmd1, "returncode": r1.returncode, "stdout": r1.stdout, "stderr": r1.stderr},
+            {"cmd": cmd2, "returncode": r2.returncode, "stdout": r2.stdout, "stderr": r2.stderr},
+        ],
+    }
+
+
+def detect_hdc_device() -> str:
+    from phone_agent.hdc import list_devices as hdc_list_devices
+
+    devices = hdc_list_devices()
+    if not devices:
+        raise RuntimeError("No HDC devices found (hdc list targets is empty).")
+    return devices[0].device_id
+
+
+def categorize_bundle(bundle: str) -> str:
+    b = bundle.lower()
+    if any(k in b for k in ("taobao", "tmall", "jd.", "pinduoduo", "vip", "dewu", "idlefish", "zhuanzhuan", "hippo", "ddmc", "samsclub", "damai", "cainiao")):
+        return "ecommerce"
+    if any(k in b for k in ("alipay", "bank", "icbc", "ccb", "cmb", "psbc", "pingan")):
+        return "finance"
+    if any(k in b for k in ("meituan", "dianping", "eleme", "wuba", "beike", "anjuke", "luckin", "kfc", "charge")):
+        return "life"
+    if any(k in b for k in ("amap", "mtthm", "didi", "ctrip", "qunar", "tongcheng", "fliggy", "umetrip", "htinns", "abroad", "leo", "solar", "etc")):
+        return "travel"
+    if any(k in b for k in ("aweme", "kuaishou", "bili", "videohm", "qiyi", "youku", "yangshipin", "cmvideohm", "taobaolive")):
+        return "video"
+    if any(k in b for k in ("qqmusic", "kugou", "music", "ximalaya", "ting", "fm", "read", "novel")):
+        return "audio_reading"
+    if any(k in b for k in ("weibo", "mqq", "xhs", "zhihu", "wechat")):
+        return "social"
+    if any(k in b for k in ("dingtalk", "feishu", "meeting", "wps", "docs", "netdisk", "browser", "quark", "uc.", "tianyancha", "kimi")):
+        return "productivity"
+    if any(k in b for k in ("news", "article", "dcar", "autohome", "yiche", "hupu", "zhibo8")):
+        return "news"
+    if any(k in b for k in ("meitu", "beautycam", "retouch", "lemon", "camera")):
+        return "photo_video_edit"
+    if any(k in b for k in ("zuoyebang", "kuaiduizuoye", "baicizhan", "youdao", "ihuman", "jiaxiao", "babybus")):
+        return "education"
+    return "general"
+
+
+def generate_tasks(bundle: str) -> list[str]:
+    category = categorize_bundle(bundle)
+    # All tasks are designed to be "read-only" and avoid irreversible actions (pay/order/post/transfer).
+    base_guard = (
+        f"你正在测试鸿蒙应用（bundleName: {bundle}），应用已通过 bundle 启动。"
+        "请尽量探索不同页面/功能，但避免登录、支付、下单、转账、发帖/评论发布等不可逆操作。"
+        "如遇到登录/授权/定位/通知权限弹窗，优先选择取消/暂不/稍后/返回。"
+        "不要打开其他应用。任务："
+    )
+
+    if category == "ecommerce":
+        core = [
+            "浏览首页，切换至少 3 个 Tab/频道，随机打开 2 个商品/内容详情后返回。",
+            "使用搜索功能搜索“蓝牙耳机”，在结果页尝试筛选/排序，打开一个商品详情并查看图片/详情区域。",
+            "进入分类/频道页，选择一个类目进入列表，滑动浏览两屏并打开一个详情后返回。",
+            "进入购物车/待购清单相关入口，查看页面结构后返回（不下单）。",
+            "进入“我的/个人中心”，查看订单/收藏/足迹/设置等入口（不登录可跳过）。",
+            "在商品详情页尝试“收藏/关注/加入购物车”等入口，如要求登录则取消并返回。",
+            "尝试打开“活动/优惠/会员”相关页面，浏览后返回首页。",
+            "打开客服/帮助中心/售后规则等入口，查看常见问题后返回。",
+            "尝试分享入口（分享到系统分享面板）后立即取消，返回应用。",
+            "通过搜索进入一个店铺/品牌页（或商品关联页面），浏览后返回首页。",
+        ]
+    elif category == "finance":
+        core = [
+            "浏览首页，查看常见功能入口（转账/理财/信用卡等），不要进入真实交易流程。",
+            "进入登录/注册页面，查看支持的登录方式后返回（不要输入真实信息）。",
+            "寻找“网点/ATM/附近”相关入口（如有），打开地图页后返回。",
+            "浏览理财/基金/保险等产品列表页，打开一个产品详情后返回（不购买）。",
+            "打开消息/公告/通知中心相关入口，浏览后返回。",
+            "打开设置/隐私/安全中心相关入口，浏览后返回（不修改关键设置）。",
+            "寻找“帮助/客服/在线客服”入口，打开后返回。",
+            "查看“我的/账户/个人中心”入口，停留 3 秒后返回（不登录可跳过）。",
+            "在首页尝试下拉刷新/滑动浏览，打开一个卡片详情后返回。",
+            "完成一次完整的页面回环：首页 → 任意二级页面 → 再返回首页。",
+        ]
+    elif category == "travel":
+        core = [
+            "浏览首页，切换至少 2 个 Tab/频道，打开一个推荐内容/卡片后返回。",
+            "使用搜索功能搜索“北京南站”（或任意地点），打开详情页并查看周边信息后返回。",
+            "尝试规划路线：从“当前位置”到“附近商场/车站”（可选推荐），进入路线页后返回（不下单）。",
+            "打开“附近/周边/推荐”入口，浏览列表并打开一个详情后返回。",
+            "打开“收藏/历史/我的”入口，查看页面结构后返回（不登录可跳过）。",
+            "尝试在地图/列表中缩放/滑动浏览 2 屏，打开一个标注点详情后返回。",
+            "在搜索结果页尝试筛选/排序（如有），打开一个结果详情后返回。",
+            "打开设置/帮助/客服相关入口，浏览后返回。",
+            "尝试分享入口并取消分享，返回应用。",
+            "完成一次：首页 → 任意详情页 → 返回首页，并确保界面稳定。",
+        ]
+    elif category == "video":
+        core = [
+            "浏览首页推荐内容，滑动浏览 3 屏并打开一个内容详情/播放页后返回。",
+            "使用搜索功能搜索“美食”，打开一个结果并进入播放页，停留 5 秒后返回。",
+            "切换频道/Tab（如关注/同城/推荐/热门），每个 Tab 浏览一屏。",
+            "在播放页尝试打开评论/弹幕/简介等区域，浏览后返回（不发布）。",
+            "打开“我的/个人中心”，查看历史/收藏/设置等入口（不登录可跳过）。",
+            "尝试在播放页点赞/收藏/关注，如要求登录则取消并返回。",
+            "尝试打开“消息/通知/私信”入口（如有），浏览后返回。",
+            "尝试分享入口并取消分享，返回应用。",
+            "进入设置/隐私/关于等页面，浏览后返回。",
+            "完成：首页 → 搜索 → 播放 → 返回首页 的链路。",
+        ]
+    elif category == "audio_reading":
+        core = [
+            "浏览首页推荐内容，滑动 3 屏并打开一个内容详情页后返回。",
+            "使用搜索功能搜索“历史”，打开一个结果详情页并浏览后返回。",
+            "切换频道/分类（如推荐/榜单/分类/书架），每个频道浏览一屏。",
+            "打开一个内容并尝试开始播放/阅读，停留 5 秒后返回。",
+            "打开“书架/收藏/历史”入口，查看列表后返回（不登录可跳过）。",
+            "在内容详情页尝试收藏/加入书架，如要求登录则取消并返回。",
+            "尝试打开评论/简介/章节列表等入口，浏览后返回（不发布）。",
+            "进入设置/定时/下载/清理缓存等入口（如有），只浏览不执行危险操作。",
+            "尝试分享入口并取消分享，返回应用。",
+            "完成：首页 → 搜索 → 详情 → 返回首页 的链路。",
+        ]
+    elif category == "social":
+        core = [
+            "浏览首页内容流，滑动 3 屏并打开一个内容详情页后返回。",
+            "使用搜索功能搜索“上海”，打开一个结果详情页后返回。",
+            "切换至少 3 个 Tab/频道（如关注/推荐/热搜/发现），每个浏览一屏。",
+            "打开消息/通知中心，浏览后返回（不发送/不发布）。",
+            "打开个人主页/我的页面，查看设置/隐私/帮助入口后返回。",
+            "打开一个话题/榜单/热搜入口，进入列表并打开一个详情后返回。",
+            "尝试点赞/收藏一个内容，如要求登录则取消并返回。",
+            "尝试分享入口并取消分享，返回应用。",
+            "进入设置/关于/隐私政策页面，浏览后返回。",
+            "完成：首页 → 详情 → 返回首页 的链路，确保 UI 稳定。",
+        ]
+    elif category == "productivity":
+        core = [
+            "浏览首页，切换至少 2 个 Tab/模块（如文档/消息/云盘/工具），每个浏览一屏。",
+            "打开“搜索”，搜索“测试”，打开一个结果或空结果页后返回。",
+            "打开“我的/个人中心”，查看设置/帮助/关于等入口后返回。",
+            "打开消息/通知/协作相关入口，浏览后返回（不发送/不修改）。",
+            "打开一个列表项（文档/文件/会话等），进入详情页后返回。",
+            "尝试新建入口（新建文档/上传等），进入到下一步前停止并返回（不创建）。",
+            "进入设置页面，查看隐私/权限/清理缓存入口后返回。",
+            "打开帮助中心/客服入口，浏览常见问题后返回。",
+            "尝试分享入口并取消分享，返回应用。",
+            "完成一次：首页 → 任意二级页面 → 返回首页。",
+        ]
+    elif category == "news":
+        core = [
+            "浏览首页资讯流，滑动 3 屏并打开一条新闻详情后返回。",
+            "使用搜索功能搜索“科技”，打开一条结果详情后返回。",
+            "切换频道（如推荐/热点/视频/本地），每个频道浏览一屏。",
+            "在新闻详情页浏览评论/相关推荐区域（不发评论），然后返回。",
+            "打开“我的/个人中心”，查看历史/收藏/设置等入口后返回。",
+            "尝试收藏/关注频道，如要求登录则取消并返回。",
+            "打开通知/消息/公告入口（如有），浏览后返回。",
+            "进入设置/隐私/关于页面，浏览后返回。",
+            "尝试分享入口并取消分享，返回应用。",
+            "完成：首页 → 搜索 → 详情 → 返回首页 的链路。",
+        ]
+    elif category == "photo_video_edit":
+        core = [
+            "浏览首页功能入口（修图/模板/相机/工具），打开一个功能页后返回。",
+            "打开“相册/导入”入口，看到选择图片界面后立即返回（避免访问隐私内容）。",
+            "打开一个模板/教程/素材推荐页，浏览一屏后返回。",
+            "尝试搜索“证件照/滤镜”，打开一个结果页后返回。",
+            "打开设置/隐私/权限相关页面，浏览后返回。",
+            "打开帮助/教程/客服入口，浏览后返回。",
+            "在首页滑动浏览 3 屏，打开一个推荐内容详情后返回。",
+            "尝试分享入口并取消分享，返回应用。",
+            "完成：首页 → 任意二级页面 → 返回首页。",
+            "尝试切换主题/语言/水印等设置入口（如有），只浏览不保存修改。",
+        ]
+    elif category == "education":
+        core = [
+            "浏览首页，查看常见功能入口（课程/练习/错题/工具），打开一个入口后返回。",
+            "使用搜索功能搜索“数学”，打开一个结果/课程详情页后返回。",
+            "切换频道/年级/科目（如有），每个浏览一屏。",
+            "打开“我的/个人中心”，查看设置/帮助入口后返回（不登录可跳过）。",
+            "打开“消息/通知”入口（如有），浏览后返回。",
+            "打开“学习计划/打卡/积分”等入口（如有），只浏览不提交。",
+            "打开“工具箱/拍照搜题”等入口，看到权限提示后取消并返回。",
+            "进入设置/隐私/关于页面，浏览后返回。",
+            "尝试分享入口并取消分享，返回应用。",
+            "完成：首页 → 任意详情页 → 返回首页。",
+        ]
+    else:
+        core = [
+            "浏览首页/主界面，切换至少 2 个 Tab/模块，打开一个二级页面后返回。",
+            "使用搜索功能搜索“测试”，查看结果页后返回。",
+            "打开设置/关于/隐私政策入口，浏览后返回。",
+            "打开帮助/客服/反馈入口，浏览后返回。",
+            "打开消息/通知入口（如有），浏览后返回。",
+            "打开“我的/个人中心”入口（如有），查看主要入口后返回。",
+            "滑动浏览列表 3 屏，打开一个详情页后返回。",
+            "尝试分享入口并取消分享，返回应用。",
+            "尝试收藏/关注/点赞（如有），如要求登录则取消并返回。",
+            "完成：主界面 → 任意二级页面 → 返回主界面。",
+        ]
+
+    # Prefix each with a stable guard to reduce cross-app drift.
+    return [base_guard + t for t in core[:10]]
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Batch test HarmonyOS apps and save Web UI-compatible runs.")
+    p.add_argument("--base-url", default=os.getenv("PHONE_AGENT_BASE_URL", "http://211.71.15.50:8100/v1/"))
+    p.add_argument("--model", default=os.getenv("PHONE_AGENT_MODEL", "autoglm-phone-9b"))
+    p.add_argument("--apikey", default=os.getenv("PHONE_AGENT_API_KEY", "EMPTY"))
+    p.add_argument("--device-id", default=os.getenv("PHONE_AGENT_DEVICE_ID"))
+    p.add_argument("--apps", nargs="*", default=None, help="Bundle names to test (space-separated). Default: built-in list")
+    p.add_argument("--max-apps", type=int, default=0, help="Limit number of apps (0 means no limit).")
+    p.add_argument("--tasks-per-app", type=int, default=10)
+    p.add_argument("--max-steps", type=int, default=20)
+    p.add_argument("--image-size-analyze", action="store_true", help="Enable per-step image size misuse analysis (hidumper).")
+    p.add_argument("--no-image-size-analyze", action="store_true", help="Disable per-step image size misuse analysis.")
+    p.add_argument(
+        "--image-size-excess-mb",
+        type=float,
+        default=float(os.getenv("PHONE_AGENT_IMAGE_SIZE_EXCESS_MB", "0.1")),
+        help="Excess memory threshold in MB (default 0.1).",
+    )
+    p.add_argument(
+        "--image-size-max-issues",
+        type=int,
+        default=int(os.getenv("PHONE_AGENT_IMAGE_SIZE_MAX_ISSUES", "20")),
+        help="Max issues to keep per step (default 20).",
+    )
+    p.add_argument(
+        "--image-size-hidumper-timeout-s",
+        type=int,
+        default=int(os.getenv("PHONE_AGENT_IMAGE_SIZE_HIDUMPER_TIMEOUT_S", "60")),
+        help="Hidumper timeout seconds (default 60).",
+    )
+    p.add_argument(
+        "--delays",
+        "--delay",
+        dest="delay_s",
+        type=float,
+        default=1.0,
+        help="Sleep seconds between steps/actions (default: 0). Alias: --delay.",
+    )
+    p.add_argument(
+        "--shuffle-tasks",
+        action="store_true",
+        help="Shuffle all generated tasks across apps and execute in random order (no loss/dup).",
+    )
+    p.add_argument("--runs-root", default=str((REPO_ROOT / "docs/deploy/web_runs").resolve()))
+    p.add_argument("--dry-run", action="store_true", help="Only generate tasks + report placeholders, do not execute.")
+    p.add_argument("--seed", type=int, default=0, help="Random seed for run_id generation.")
+    p.add_argument(
+        "--no-write-task-plan",
+        dest="write_task_plan",
+        action="store_false",
+        help="Do not write docs/deploy/batch_app_test/tasks.json",
+    )
+    p.set_defaults(write_task_plan=True)
+    return p.parse_args()
+
+
+def main() -> int:
+    load_dotenv(str(REPO_ROOT / ".env"))
+    ensure_repo_on_syspath()
+    args = parse_args()
+    if getattr(args, "base_url", None):
+        args.base_url = str(args.base_url).rstrip("/")
+
+    if args.seed:
+        random.seed(args.seed)
+
+    if not args.base_url:
+        print("Missing --base-url (or set PHONE_AGENT_BASE_URL in .env)", file=sys.stderr)
+        return 2
+
+    os.environ.setdefault("PHONE_AGENT_DEVICE_TYPE", "hdc")
+    if args.no_image_size_analyze:
+        os.environ["PHONE_AGENT_IMAGE_SIZE_ANALYZE"] = "0"
+    elif args.image_size_analyze:
+        os.environ["PHONE_AGENT_IMAGE_SIZE_ANALYZE"] = "1"
+    os.environ["PHONE_AGENT_IMAGE_SIZE_EXCESS_MB"] = str(args.image_size_excess_mb)
+    os.environ["PHONE_AGENT_IMAGE_SIZE_MAX_ISSUES"] = str(args.image_size_max_issues)
+    os.environ["PHONE_AGENT_IMAGE_SIZE_HIDUMPER_TIMEOUT_S"] = str(args.image_size_hidumper_timeout_s)
+    delay_s = max(0.0, float(args.delay_s))
+    # Ensure action delays follow the step delay knob (default 0s).
+    os.environ["PHONE_AGENT_TAP_DELAY"] = str(delay_s)
+    os.environ["PHONE_AGENT_DOUBLE_TAP_DELAY"] = str(delay_s)
+    os.environ["PHONE_AGENT_LONG_PRESS_DELAY"] = str(delay_s)
+    os.environ["PHONE_AGENT_SWIPE_DELAY"] = str(delay_s)
+    os.environ["PHONE_AGENT_BACK_DELAY"] = str(delay_s)
+    os.environ["PHONE_AGENT_HOME_DELAY"] = str(delay_s)
+    os.environ["PHONE_AGENT_LAUNCH_DELAY"] = str(delay_s)
+    os.environ["PHONE_AGENT_TEXT_INPUT_DELAY"] = str(delay_s)
+
+    bundles = [normalize_bundle(b) for b in (args.apps if args.apps else HARMONY_OS_APPS)]
+    bundles = [b for b in bundles if b]
+    # De-duplicate while preserving order.
+    seen: set[str] = set()
+    uniq_bundles: list[str] = []
+    for b in bundles:
+        if b in seen:
+            continue
+        seen.add(b)
+        uniq_bundles.append(b)
+    bundles = uniq_bundles
+    if args.max_apps and args.max_apps > 0:
+        bundles = bundles[: args.max_apps]
+
+    tasks_plan: dict[str, list[str]] = {b: generate_tasks(b)[: args.tasks_per_app] for b in bundles}
+
+    batch_started_at = datetime.now()
+    batch_id = batch_started_at.strftime("%Y%m%d_%H%M%S")
+
+    report_dir = REPO_ROOT / "docs/deploy/batch_app_test"
+    report_dir.mkdir(parents=True, exist_ok=True)
+    report_path = report_dir / f"report_{batch_id}.md"
+
+    if args.write_task_plan:
+        write_json(report_dir / "tasks.json", tasks_plan)
+
+    runs_root = Path(args.runs_root)
+    runs_root.mkdir(parents=True, exist_ok=True)
+
+    if args.dry_run:
+        report_path.write_text(
+            "# Batch App Test (dry-run)\n\n"
+            f"- created_at: {iso_now()}\n"
+            f"- apps: {len(bundles)}\n"
+            f"- shuffle_tasks: {bool(args.shuffle_tasks)}\n"
+            f"- seed: {args.seed or 'default'}\n"
+            f"- tasks_per_app: {args.tasks_per_app}\n"
+            f"- max_steps: {args.max_steps}\n"
+            f"- delay_s: {delay_s}\n\n"
+            "已生成任务计划（未执行）。\n",
+            encoding="utf-8",
+        )
+        print(f"[dry-run] wrote: {report_path}")
+        return 0
+
+    # Imports after env is loaded and after dry-run short-circuit.
+    from openai import OpenAI
+
+    import ast
+
+    from phone_agent.actions.handler import ActionHandler
+    from phone_agent.actions.handler import finish as finish_action
+    from phone_agent.config.apps_harmonyos import APP_ABILITIES
+    from phone_agent.config import get_system_prompt
+    from phone_agent.device_factory import DeviceType, get_device_factory, set_device_type
+    from phone_agent.hdc import set_hdc_verbose
+    from phone_agent.hdc.image_size_misuse import analyze_image_size_misuse_and_write_files
+    from phone_agent.model.client import MessageBuilder
+
+    set_device_type(DeviceType.HDC)
+    set_hdc_verbose(False)
+
+    device_id = args.device_id or detect_hdc_device()
+    model_timeout_s = float(os.getenv("PHONE_AGENT_MODEL_TIMEOUT_S", "120"))
+
+    client = OpenAI(base_url=args.base_url, api_key=args.apikey, timeout=90.0)
+    system_prompt = get_system_prompt("cn")
+    device_factory = get_device_factory()
+    model_executor = ThreadPoolExecutor(max_workers=1)
+    image_executor = ThreadPoolExecutor(max_workers=1)
+    print_lock = threading.Lock()
+
+    def log(msg: str) -> None:
+        with print_lock:
+            print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
+
+    def shorten_text(s: str, max_len: int = 120) -> str:
+        t = " ".join((s or "").split())
+        if len(t) <= max_len:
+            return t
+        return t[: max_len - 1] + "…"
+
+    def is_retryable_model_error(exc: Exception) -> bool:
+        # Best-effort parsing for OpenAI-compatible clients.
+        text = str(exc)
+        if "Error code: 429" in text:
+            return True
+        if any(f"Error code: {c}" in text for c in (500, 502, 503, 504)):
+            return True
+        if any(k in text.lower() for k in ("timeout", "timed out", "connection", "connect", "read error")):
+            return True
+        status_code = getattr(getattr(exc, "response", None), "status_code", None)
+        if isinstance(status_code, int) and status_code in (429, 500, 502, 503, 504):
+            return True
+        return False
+
+    def request_model(messages: list[dict[str, Any]]) -> str:
+        last: Exception | None = None
+        for attempt in range(1, 6):
+            try:
+                completion = client.chat.completions.create(
+                    messages=messages,
+                    model=args.model,
+                    max_tokens=3000,
+                    temperature=0.1,
+                    top_p=0.85,
+                    frequency_penalty=0.2,
+                    stream=False,
+                )
+                return (completion.choices[0].message.content or "").strip()
+            except Exception as e:
+                last = e
+                if attempt >= 5 or not is_retryable_model_error(e):
+                    raise
+                time.sleep(1.0 * (2 ** (attempt - 1)))
+        raise last or RuntimeError("model_request_failed")
+
+    def split_thinking_action(raw: str) -> tuple[str, str]:
+        raw = raw or ""
+        if "finish(message=" in raw:
+            thinking_part, rest = raw.split("finish(message=", 1)
+            return thinking_part.strip(), "finish(message=" + rest.strip()
+        if "do(action=" in raw:
+            thinking_part, rest = raw.split("do(action=", 1)
+            return thinking_part.strip(), "do(action=" + rest.strip()
+        return "", raw.strip()
+
+    def parse_action_silent(raw: str) -> tuple[str, dict[str, Any]]:
+        thinking, response = split_thinking_action(raw)
+        if response.startswith('do(action="Type"') or response.startswith('do(action="Type_Name"'):
+            text = response.split("text=", 1)[1][1:-2]
+            return thinking, {"_metadata": "do", "action": "Type", "text": text}
+        if response.startswith("do"):
+            response_escaped = response.replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+            tree = ast.parse(response_escaped, mode="eval")
+            if not isinstance(tree.body, ast.Call):
+                raise ValueError("Expected a function call")
+            action: dict[str, Any] = {"_metadata": "do"}
+            for keyword in tree.body.keywords:
+                key = keyword.arg
+                value = ast.literal_eval(keyword.value)
+                action[key] = value
+            return thinking, action
+        if response.startswith("finish"):
+            return thinking, {"_metadata": "finish", "message": response.replace("finish(message=", "")[1:-2]}
+        raise ValueError(f"Failed to parse action: {response}")
+
+    summary_rows: list[dict[str, Any]] = []
+
+    execution_plan: list[tuple[str, int, str]] = []
+    if args.shuffle_tasks:
+        per_bundle: dict[str, list[tuple[int, str]]] = {}
+        for bundle in bundles:
+            per_bundle[bundle] = list(enumerate(tasks_plan[bundle], start=1))
+            random.shuffle(per_bundle[bundle])
+
+        last_bundle: str | None = None
+        while True:
+            candidates = [b for b, items in per_bundle.items() if items and b != last_bundle]
+            if not candidates:
+                candidates = [b for b, items in per_bundle.items() if items]
+            if not candidates:
+                break
+            pick = random.choice(candidates)
+            idx, task = per_bundle[pick].pop()
+            execution_plan.append((pick, idx, task))
+            last_bundle = pick
+    else:
+        for bundle in bundles:
+            for idx, task in enumerate(tasks_plan[bundle], start=1):
+                execution_plan.append((bundle, idx, task))
+
+    total_runs = len(execution_plan)
+    log("Batch run starting")
+    log(f"device_id={device_id} base_url={args.base_url} model={args.model}")
+    log(f"runs_root={runs_root}")
+    log(f"batch_id={batch_id}")
+    log(f"report_path={report_path}")
+    log(f"tasks_plan_path={report_dir / 'tasks.json'}")
+    log(
+        f"apps={len(bundles)} total_runs={total_runs} tasks_per_app={args.tasks_per_app} max_steps={args.max_steps} delay_s={delay_s}"
+    )
+    log(
+        "image_size_analyze="
+        + (
+            "0"
+            if args.no_image_size_analyze
+            else "1"
+            if args.image_size_analyze
+            else os.getenv("PHONE_AGENT_IMAGE_SIZE_ANALYZE", "auto")
+        )
+        + f" excess_mb={args.image_size_excess_mb} max_issues={args.image_size_max_issues} hidumper_timeout_s={args.image_size_hidumper_timeout_s}"
+    )
+
+    # Dedup "image size misuse" across tasks within the same batch run, per app bundle.
+    # Key: bundle_name, Value: set of pixel_map_id already reported.
+    seen_issue_keys_by_bundle: dict[str, set[str]] = {}
+
+    for run_no, (bundle, idx, task) in enumerate(execution_plan, start=1):
+        if True:
+            ability = APP_ABILITIES.get(bundle, "EntryAbility")
+            bundle_no_prefix = bundle[4:] if bundle.startswith("com.") else bundle
+            app_dir = f"{bundle_no_prefix}_t"
+            test_dir = f"task{int(idx):02d}"
+            run_id = f"{batch_id}~{app_dir}~{test_dir}"
+            run_dir = runs_root / batch_id / app_dir / test_dir
+            files_dir = run_dir / "files"
+            files_dir.mkdir(parents=True, exist_ok=True)
+
+            meta_path = run_dir / "meta.json"
+            events_path = run_dir / "events.ndjson"
+
+            meta: dict[str, Any] = {
+                "run_id": run_id,
+                "created_at": datetime.now().isoformat(timespec="seconds"),
+                "updated_at": datetime.now().isoformat(timespec="seconds"),
+                "source": "batch_harmony_app_tester.py",
+                "bundle_name": bundle,
+                "ability": ability,
+                "device_type": "hdc",
+                "device_id": device_id,
+                "base_url": args.base_url,
+                "model": args.model,
+                "max_steps": args.max_steps,
+                "delay_s": delay_s,
+                "task_index": idx,
+                "task": task,
+                "status": "RUNNING",
+            }
+            write_json(meta_path, meta)
+
+            # Use RLock because callbacks may call helpers that also take this lock.
+            events_lock = threading.RLock()
+
+            def persist_event(evt: dict[str, Any]) -> None:
+                with events_lock:
+                    append_ndjson(events_path, evt)
+
+            def persist_meta(patch: dict[str, Any]) -> None:
+                with events_lock:
+                    meta.update(patch)
+                    meta["updated_at"] = datetime.now().isoformat(timespec="seconds")
+                    write_json(meta_path, meta)
+
+            persist_event({"type": "run", "ts": now_ts(), "run_id": run_id})
+            log(
+                f"[run {run_no}/{total_runs}] start bundle={bundle} task_index={idx} run_id={run_id} run_dir={run_dir}"
+            )
+            log(f"[run {run_no}/{total_runs}] events_path={events_path} meta_path={meta_path} files_dir={files_dir}")
+
+            launch_info = launch_by_bundle(bundle=bundle, device_id=device_id, ability=ability, delay_s=delay_s)
+            persist_event({"type": "launch", "ts": now_ts(), "bundle": bundle, "ability": ability, **launch_info})
+            if not launch_info.get("ok"):
+                log(f"[run {run_no}/{total_runs}] launch failed; skip")
+                persist_event(
+                    {
+                        "type": "done",
+                        "ts": now_ts(),
+                        "status": "SKIP",
+                        "message": f"Failed to launch bundle: {bundle}",
+                        "steps": 0,
+                        "meta": meta,
+                    }
+                )
+                persist_meta({"status": "SKIP", "message": "launch_failed", "ended_at": datetime.now().isoformat(timespec="seconds")})
+                summary_rows.append({"bundle": bundle, "task_index": idx, "run_id": run_id, "status": "SKIP"})
+                continue
+
+            persist_event({"type": "start", "ts": now_ts(), "meta": meta})
+
+            action_handler = ActionHandler(
+                device_id=device_id,
+                confirmation_callback=lambda _msg: False,
+                takeover_callback=lambda msg: persist_event({"type": "takeover", "ts": now_ts(), "message": msg}),
+            )
+
+            context: list[dict[str, Any]] = [MessageBuilder.create_system_message(system_prompt)]
+
+            image_size_summary_path = run_dir / "image_size_summary.json"
+            image_size_summary: dict[str, Any] = {
+                "run_id": run_id,
+                "created_at": meta.get("created_at"),
+                "bundle_name": bundle,
+                "ability": ability,
+                "task_index": idx,
+                "task": task,
+                "device_type": "hdc",
+                "device_id": device_id,
+                "steps": [],
+                "total_issues": 0,
+                "total_excess_mb": 0.0,
+            }
+            write_json(image_size_summary_path, image_size_summary)
+
+            image_size_all_issues_path = run_dir / "image_size_all_issues.json"
+            image_size_all_issues: list[dict[str, Any]] = []
+            write_json(image_size_all_issues_path, image_size_all_issues)
+
+            seen_issue_keys = seen_issue_keys_by_bundle.setdefault(bundle, set())
+            if seen_issue_keys:
+                log(
+                    f"[run {run_no}/{total_runs}] image_size dedup: app_seen={len(seen_issue_keys)} keys"
+                )
+            image_size_seen_path = files_dir / "image_size_seen.json"
+            image_size_seen: dict[str, dict[str, Any]] = {}
+            write_json(image_size_seen_path, [])
+
+            def persist_image_size_summary_step(
+                step_no: int,
+                current_app_name: str,
+                screenshot_name: str | None,
+                analysis: dict[str, Any] | None,
+                annotated_name: str | None,
+            ) -> None:
+                if not isinstance(analysis, dict):
+                    return
+                step_row = {
+                    "index": step_no,
+                    "current_app": current_app_name,
+                    "screenshot_file": screenshot_name,
+                    "annotated_screenshot_file": annotated_name,
+                    "issues_count": analysis.get("issues_count"),
+                    "total_excess_mb": analysis.get("total_excess_mb"),
+                    "analysis_file": analysis.get("analysis_file"),
+                    "issues_file": analysis.get("issues_file"),
+                    "dump_file": analysis.get("dump_file"),
+                }
+                image_size_summary["steps"].append(step_row)
+                try:
+                    image_size_summary["total_issues"] = int(image_size_summary.get("total_issues") or 0) + int(
+                        analysis.get("issues_count") or 0
+                    )
+                except Exception:
+                    pass
+                try:
+                    image_size_summary["total_excess_mb"] = round(
+                        float(image_size_summary.get("total_excess_mb") or 0.0)
+                        + float(analysis.get("total_excess_mb") or 0.0),
+                        3,
+                    )
+                except Exception:
+                    pass
+                write_json(image_size_summary_path, image_size_summary)
+
+                try:
+                    issues_file = analysis.get("issues_file")
+                    if (
+                        isinstance(issues_file, str)
+                        and issues_file
+                        and isinstance(analysis.get("issues_count"), int)
+                        and int(analysis.get("issues_count") or 0) > 0
+                    ):
+                        issues_path = files_dir / issues_file
+                        if issues_path.exists():
+                            issues = json.loads(issues_path.read_text(encoding="utf-8"))
+                            if isinstance(issues, list):
+                                for it in issues:
+                                    if not isinstance(it, dict):
+                                        continue
+                                    try:
+                                        pixel_map_id = it.get("pixel_map_id")
+                                        frame_rect_str = it.get("frame_rect_str")
+                                        if isinstance(pixel_map_id, str) and pixel_map_id.strip():
+                                            k = pixel_map_id.strip()
+                                            if k not in image_size_seen:
+                                                image_size_seen[k] = {
+                                                    "pixel_map_id": k,
+                                                    "first_seen_step": step_no,
+                                                }
+                                    except Exception:
+                                        pass
+                                    image_size_all_issues.append(
+                                        {
+                                            "step_index": step_no,
+                                            "current_app": current_app_name,
+                                            "screenshot_file": screenshot_name,
+                                            "annotated_screenshot_file": annotated_name,
+                                            **it,
+                                        }
+                                    )
+                                write_json(image_size_all_issues_path, image_size_all_issues)
+                                write_json(image_size_seen_path, list(image_size_seen.values()))
+                except Exception:
+                    pass
+
+            log(
+                f"[run {run_no}/{total_runs}] image_size_summary={image_size_summary_path} all_issues={image_size_all_issues_path} seen={image_size_seen_path}"
+            )
+
+            def build_user_message(is_first: bool, user_task: str | None = None) -> tuple[dict[str, Any], Any]:
+                screenshot = device_factory.get_screenshot(device_id)
+                # Avoid per-step hidumper call in get_current_app (can be slow/blocking).
+                # Use the run's target bundle as a stable hint for the model.
+                current_app = bundle
+
+                if getattr(screenshot, "is_sensitive", False):
+                    return (
+                        MessageBuilder.create_user_message(text="SENSITIVE_SCREEN", image_base64=screenshot.base64_data),
+                        {"screenshot": screenshot, "current_app": current_app},
+                    )
+
+                screen_info = MessageBuilder.build_screen_info(current_app)
+                if is_first:
+                    text_content = f"{user_task}\n\n{screen_info}"
+                else:
+                    text_content = f"** Screen Info **\n\n{screen_info}"
+
+                return (
+                    MessageBuilder.create_user_message(text=text_content, image_base64=screenshot.base64_data),
+                    {"screenshot": screenshot, "current_app": current_app},
+                )
+
+            finished = False
+            final_message = ""
+            step_index = 0
+            image_size_future = None
+
+            for _ in range(args.max_steps):
+                step_index += 1
+                is_first = step_index == 1
+                step_wall_t0 = time.time()
+                log(f"[run {run_no}/{total_runs} step {step_index}] start capture screenshot")
+                user_msg, obs = build_user_message(is_first=is_first, user_task=task if is_first else None)
+                screenshot = obs["screenshot"]
+                current_app = obs["current_app"]
+                log(f"[run {run_no}/{total_runs} step {step_index}] got screenshot in {time.time() - step_wall_t0:.3f}s")
+
+                screenshot_file = f"step-{step_index:04d}.png"
+                screenshot_path: Path | None = files_dir / screenshot_file
+                try:
+                    decode_base64_to_file(screenshot.base64_data, screenshot_path)
+                except Exception:
+                    screenshot_file = ""
+                    screenshot_path = None
+
+                if getattr(screenshot, "is_sensitive", False):
+                    msg = "[sensitive] 触发敏感屏幕保护，需人工接管。"
+                    log(f"[run {run_no}/{total_runs} step {step_index}] NEEDS_MANUAL reason=sensitive_screen app={current_app}")
+                    persist_event(
+                        {
+                            "type": "step",
+                            "ts": now_ts(),
+                            "index": step_index,
+                            "status": "NEEDS_MANUAL",
+                            "reason": "sensitive_screen",
+                            "current_app": current_app,
+                            "screenshot_file": screenshot_file or None,
+                            "action": {"_metadata": "finish", "message": msg},
+                            "thinking": "",
+                            "message": msg,
+                            "finished": True,
+                            "duration_s": 0.0,
+                        }
+                    )
+                    finished = True
+                    final_message = msg
+                    persist_meta({"status": "NEEDS_MANUAL", "message": msg, "manual_required": True, "steps": step_index})
+                    break
+
+                context.append(user_msg)
+
+                started = time.time()
+
+                step_prefix = f"step-{step_index:04d}"
+                predicted_image_size_file = f"{step_prefix}.image_size.json"
+                predicted_issues_file = f"{step_prefix}.image_issues.json"
+                predicted_dump_file = f"{step_prefix}.hidumper.txt"
+                predicted_annotated_file = f"{step_prefix}.annotated.png"
+
+                image_size_future = None
+                image_size_env = os.getenv("PHONE_AGENT_IMAGE_SIZE_ANALYZE", "").strip().lower()
+                image_size_default = image_size_env in ("", "1", "true", "yes", "on")
+                image_size_enabled = (
+                    False
+                    if args.no_image_size_analyze
+                    else True
+                    if args.image_size_analyze
+                    else image_size_default
+                )
+                if image_size_enabled:
+                    image_size_started = time.time()
+                    remote_dump_dir = f"/data/local/tmp/autoglm_hidumper/{run_id}"
+                    image_size_future = image_executor.submit(
+                        analyze_image_size_misuse_and_write_files,
+                        device_id=device_id,
+                        screenshot_path=screenshot_path,
+                        screenshot_base64=None if screenshot_path else screenshot.base64_data,
+                        analysis_path=files_dir / predicted_image_size_file,
+                        issues_path=files_dir / predicted_issues_file,
+                        dump_path=files_dir / predicted_dump_file,
+                        marked_screenshot_path=files_dir / predicted_annotated_file,
+                        excess_mb_threshold=float(args.image_size_excess_mb),
+                        max_issues=int(args.image_size_max_issues),
+                        hidumper_timeout_s=int(args.image_size_hidumper_timeout_s),
+                        seen_issue_keys=seen_issue_keys,
+                        remote_dump_dir=remote_dump_dir,
+                        remote_name_prefix=step_prefix,
+                    )
+
+                    def _on_image_done(
+                        fut,
+                        *,
+                        step_no: int = step_index,
+                        app_name: str = current_app,
+                        screenshot_name: str | None = (screenshot_file or None),
+                        start_t: float = image_size_started,
+                        image_size_file: str = predicted_image_size_file,
+                        issues_file: str = predicted_issues_file,
+                        dump_file: str = predicted_dump_file,
+                        annotated_file: str = predicted_annotated_file,
+                    ) -> None:
+                        try:
+                            res = fut.result()
+                        except Exception as e:
+                            res = {"ok": False, "error": f"image_size_future:{type(e).__name__}:{e}"}
+                        if not isinstance(res, dict):
+                            return
+
+                        annotated_name = res.get("marked_screenshot_file")
+                        if not isinstance(annotated_name, str) or not annotated_name:
+                            annotated_name = None
+
+                        duration_s = round(time.time() - start_t, 3)
+                        with events_lock:
+                            persist_image_size_summary_step(
+                                step_no,
+                                app_name,
+                                screenshot_name,
+                                res,
+                                annotated_name,
+                            )
+                            persist_event(
+                                {
+                                    "type": "image_size",
+                                    "ts": now_ts(),
+                                    "index": step_no,
+                                    "current_app": app_name,
+                                    "image_size_analysis": res,
+                                    "image_size_file": image_size_file,
+                                    "image_issues_file": issues_file,
+                                    "annotated_screenshot_file": annotated_name,
+                                    "hidumper_file": dump_file,
+                                    "image_size_seen_file": "image_size_seen.json",
+                                    "image_size_duration_s": duration_s,
+                                }
+                            )
+                        try:
+                            log(
+                                f"[run {run_no}/{total_runs} step {step_no}] image_size ok={bool(res.get('ok'))} "
+                                f"issues={int(res.get('issues_count') or 0)} "
+                                f"excess_mb={float(res.get('total_excess_mb') or 0.0):.3f} "
+                                f"skipped_dup={int(res.get('skipped_duplicate_issues') or 0)} "
+                                f"t={duration_s:.3f}s "
+                                f"err={shorten_text(str(res.get('error') or ''), 80)} "
+                                f"timings={res.get('timings_s') if isinstance(res.get('timings_s'), dict) else None}"
+                            )
+                        except Exception:
+                            pass
+
+                    image_size_future.add_done_callback(_on_image_done)
+                    log(f"[run {run_no}/{total_runs} step {step_index}] image_size submitted")
+
+                try:
+                    model_future = model_executor.submit(request_model, context)
+                    log(f"[run {run_no}/{total_runs} step {step_index}] model submitted (timeout={model_timeout_s:.0f}s)")
+                    deadline = time.time() + float(model_timeout_s)
+                    while True:
+                        remaining = deadline - time.time()
+                        if remaining <= 0:
+                            raise FuturesTimeoutError()
+                        try:
+                            raw = model_future.result(timeout=min(5.0, remaining))
+                            break
+                        except FuturesTimeoutError:
+                            waited = float(model_timeout_s) - max(0.0, remaining)
+                            log(f"[run {run_no}/{total_runs} step {step_index}] waiting model... {waited:.0f}s/{model_timeout_s:.0f}s")
+                except FuturesTimeoutError:
+                    try:
+                        model_future.cancel()
+                    except Exception:
+                        pass
+                    msg = f"Model error: timeout after {model_timeout_s:.0f}s"
+                    log(f"[run {run_no}/{total_runs} step {step_index}] FAIL {msg}")
+                    persist_event(
+                        {
+                            "type": "step",
+                            "ts": now_ts(),
+                            "index": step_index,
+                            "status": "FAIL",
+                            "current_app": current_app,
+                            "screenshot_file": screenshot_file or None,
+                            "action": None,
+                            "thinking": "",
+                            "message": msg,
+                            "image_size_file": predicted_image_size_file,
+                            "image_issues_file": predicted_issues_file,
+                            "annotated_screenshot_file": None,
+                            "hidumper_file": predicted_dump_file,
+                            "image_size_pending": bool(image_size_future),
+                            "duration_s": round(time.time() - started, 3),
+                            "finished": True,
+                        }
+                    )
+                    finished = True
+                    final_message = msg
+                    persist_meta({"status": "FAIL", "message": msg, "steps": step_index})
+                    break
+                except Exception as e:
+                    msg = f"Model error: {e}"
+                    log(f"[run {run_no}/{total_runs} step {step_index}] FAIL {msg}")
+                    persist_event(
+                        {
+                            "type": "step",
+                            "ts": now_ts(),
+                            "index": step_index,
+                            "status": "FAIL",
+                            "current_app": current_app,
+                            "screenshot_file": screenshot_file or None,
+                            "action": None,
+                            "thinking": "",
+                            "message": msg,
+                            "image_size_file": predicted_image_size_file,
+                            "image_issues_file": predicted_issues_file,
+                            "annotated_screenshot_file": None,
+                            "hidumper_file": predicted_dump_file,
+                            "image_size_pending": bool(image_size_future),
+                            "duration_s": round(time.time() - started, 3),
+                            "finished": True,
+                        }
+                    )
+                    finished = True
+                    final_message = msg
+                    persist_meta({"status": "FAIL", "message": msg, "steps": step_index})
+                    break
+
+                try:
+                    thinking, action = parse_action_silent(raw)
+                except Exception:
+                    thinking, action = "", finish_action(message=raw)
+                log(
+                    f"[run {run_no}/{total_runs} step {step_index}] model done action={action.get('action') or action.get('_metadata')}"
+                )
+
+                image_size_result_for_step: dict[str, Any] | None = None
+                # Mode B: wait for image-size analysis before executing the action
+                # (so hidumper dump corresponds to the pre-action UI).
+                if image_size_future:
+                    wait_t0 = time.time()
+                    if not image_size_future.done():
+                        log(f"[run {run_no}/{total_runs} step {step_index}] waiting image_size...")
+                    deadline = time.time() + max(5.0, float(args.image_size_hidumper_timeout_s) + 15.0)
+                    while True:
+                        remaining = deadline - time.time()
+                        if remaining <= 0:
+                            log(f"[run {run_no}/{total_runs} step {step_index}] image_size wait timeout")
+                            break
+                        try:
+                            image_size_future.result(timeout=min(5.0, remaining))
+                            break
+                        except FuturesTimeoutError:
+                            waited = time.time() - wait_t0
+                            log(f"[run {run_no}/{total_runs} step {step_index}] waiting image_size... {waited:.0f}s")
+                        except Exception as e:
+                            log(
+                                f"[run {run_no}/{total_runs} step {step_index}] image_size wait error: {type(e).__name__}: {e}"
+                            )
+                            break
+                    log(f"[run {run_no}/{total_runs} step {step_index}] image_size wait done in {time.time() - wait_t0:.3f}s")
+                    try:
+                        v = image_size_future.result(timeout=0)
+                        if isinstance(v, dict):
+                            image_size_result_for_step = v
+                    except Exception:
+                        pass
+
+                if action.get("_metadata") == "do" and action.get("action") in ("Take_over", "Interact"):
+                    msg = action.get("message") or "User intervention required"
+                    log(f"[run {run_no}/{total_runs} step {step_index}] NEEDS_MANUAL {msg}")
+                    persist_event(
+                        {
+                            "type": "step",
+                            "ts": now_ts(),
+                            "index": step_index,
+                            "status": "NEEDS_MANUAL",
+                            "current_app": current_app,
+                            "screenshot_file": screenshot_file or None,
+                            "action": action,
+                            "thinking": thinking,
+                            "raw": raw,
+                            "message": msg,
+                            "image_size_file": predicted_image_size_file,
+                            "image_issues_file": predicted_issues_file,
+                            "annotated_screenshot_file": (
+                                image_size_result_for_step.get("marked_screenshot_file")
+                                if isinstance(image_size_result_for_step, dict)
+                                else None
+                            ),
+                            "hidumper_file": predicted_dump_file,
+                            "image_size_pending": bool(image_size_future and not image_size_future.done()),
+                            "finished": True,
+                            "duration_s": round(time.time() - started, 3),
+                        }
+                    )
+                    finished = True
+                    final_message = msg
+                    persist_meta(
+                        {
+                            "status": "NEEDS_MANUAL",
+                            "message": msg,
+                            "manual_required": True,
+                            "steps": step_index,
+                        }
+                    )
+                    break
+
+                context[-1] = MessageBuilder.remove_images_from_message(context[-1])
+
+                log(f"[run {run_no}/{total_runs} step {step_index}] execute action={action.get('action')}")
+                result = action_handler.execute(action, screenshot.width, screenshot.height)
+                log(
+                    f"[run {run_no}/{total_runs} step {step_index}] action result success={bool(result.success)} finish={bool(result.should_finish)}"
+                )
+
+                context.append(MessageBuilder.create_assistant_message(f"<think></think><answer>{raw}</answer>"))
+
+                finished = action.get("_metadata") == "finish" or result.should_finish
+                msg = result.message or action.get("message") or ""
+
+                persist_event(
+                    {
+                        "type": "step",
+                        "ts": now_ts(),
+                        "index": step_index,
+                        "status": "PASS" if result.success else "FAIL",
+                        "current_app": current_app,
+                        "screenshot_file": screenshot_file or None,
+                        "action": action,
+                        "thinking": thinking,
+                        "raw": raw,
+                        "message": msg,
+                        "image_size_file": predicted_image_size_file,
+                        "image_issues_file": predicted_issues_file,
+                        "annotated_screenshot_file": (
+                            image_size_result_for_step.get("marked_screenshot_file")
+                            if isinstance(image_size_result_for_step, dict)
+                            else None
+                        ),
+                        "hidumper_file": predicted_dump_file,
+                        "image_size_pending": bool(image_size_future and not image_size_future.done()),
+                        "finished": finished,
+                        "duration_s": round(time.time() - started, 3),
+                    }
+                )
+                log(
+                    f"[run {run_no}/{total_runs} step {step_index}] "
+                    f"{'PASS' if result.success else 'FAIL'} finished={bool(finished)} app={current_app} "
+                    f"t={round(time.time() - started, 3):.3f}s image_size_pending={bool(image_size_future and not image_size_future.done())} "
+                    f"msg={shorten_text(msg, 120)}"
+                )
+
+                persist_meta(
+                    {
+                        "status": "RUNNING",
+                        "steps": step_index,
+                        "last_step_status": "PASS" if result.success else "FAIL",
+                        "last_step_message": msg,
+                    }
+                )
+
+                if finished:
+                    final_message = msg or "Task completed"
+                    break
+                if delay_s > 0:
+                    time.sleep(delay_s)
+
+            if not finished:
+                final_message = "Max steps reached"
+
+            done_status = "PASS"
+            if final_message.startswith("Model error:"):
+                done_status = "FAIL"
+            if meta.get("status") == "NEEDS_MANUAL":
+                done_status = "NEEDS_MANUAL"
+
+            persist_event(
+                {
+                    "type": "done",
+                    "ts": now_ts(),
+                    "status": done_status,
+                    "message": final_message,
+                    "steps": step_index,
+                    "meta": meta,
+                }
+            )
+            persist_meta(
+                {
+                    "status": meta.get("status", "DONE") if meta.get("status") == "NEEDS_MANUAL" else done_status,
+                    "message": final_message,
+                    "ended_at": datetime.now().isoformat(timespec="seconds"),
+                    "steps": step_index,
+                }
+            )
+            summary_rows.append({"bundle": bundle, "task_index": idx, "run_id": run_id, "status": done_status})
+            try:
+                total_issues = int(image_size_summary.get("total_issues") or 0)
+                total_excess_mb = float(image_size_summary.get("total_excess_mb") or 0.0)
+                pending_image = bool(image_size_future and not image_size_future.done())
+                log(
+                    f"[run {run_no}/{total_runs}] done status={done_status} steps={step_index} "
+                    f"image_total_issues={total_issues} image_total_excess_mb={total_excess_mb:.3f} "
+                    f"image_pending={pending_image} run_dir={run_dir}"
+                )
+            except Exception:
+                log(f"[run {run_no}/{total_runs}] done status={done_status} steps={step_index} run_dir={run_dir}")
+
+    # Write report
+    lines: list[str] = []
+    lines.append("# Batch App Test Report")
+    lines.append("")
+    lines.append(f"- created_at: {iso_now()}")
+    lines.append(f"- device_id: {device_id}")
+    lines.append(f"- base_url: {args.base_url}")
+    lines.append(f"- model: {args.model}")
+    lines.append(f"- apps: {len(bundles)}")
+    lines.append(f"- shuffle_tasks: {bool(args.shuffle_tasks)}")
+    lines.append(f"- seed: {args.seed or 'default'}")
+    lines.append(f"- tasks_per_app: {args.tasks_per_app}")
+    lines.append(f"- max_steps: {args.max_steps}")
+    lines.append(f"- delay_s: {delay_s}")
+    lines.append("")
+    lines.append("## Runs")
+    lines.append("")
+    lines.append("| bundle | task | status | run_id |")
+    lines.append("|---|---:|---|---|")
+    for row in summary_rows:
+        lines.append(f"| {row['bundle']} | {row['task_index']} | {row['status']} | {row['run_id']} |")
+    lines.append("")
+    report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    print(f"Saved runs to: {runs_root}")
+    print(f"Wrote report: {report_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

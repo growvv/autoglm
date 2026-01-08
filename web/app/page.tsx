@@ -274,6 +274,11 @@ export default function HomePage() {
             设备选择 · 任务执行 · 逐步回放 · 历史记录
           </p>
         </div>
+        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          <Link href="/analysis" className="btn" style={{ fontSize: 13, padding: "8px 12px" }}>
+            AI 验收
+          </Link>
+        </div>
       </header>
 
       <section className="panel" style={{ marginTop: 18 }}>

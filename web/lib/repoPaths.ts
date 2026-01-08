@@ -20,3 +20,12 @@ export function getRunsRoot() {
   }
   return path.join(repoRoot, "docs", "deploy", "web_runs");
 }
+
+export function getAnalysisRoot() {
+  const repoRoot = getRepoRoot();
+  const override = (process.env.AUTOGLM_ANALYSIS_ROOT ?? "").trim();
+  if (override) {
+    return path.isAbsolute(override) ? override : path.join(repoRoot, override);
+  }
+  return path.join(repoRoot, "analysis");
+}

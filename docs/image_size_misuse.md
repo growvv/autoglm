@@ -1,6 +1,6 @@
-# 大图小用（Image Size Misuse）检测说明（HarmonyOS / HDC）
+# Oversized Bitmap （Image Size Misuse）检测说明（HarmonyOS / HDC）
 
-本项目支持在自动化探索 HarmonyOS 应用时，对当前界面（focus window）的 `Image` 组件做“大图小用”检测：当图片真实解码尺寸（`RenderedImageInfo`）远大于实际显示尺寸（`FrameRect`）时，会造成不必要的内存占用。检测结果会：
+本项目支持在自动化探索 HarmonyOS 应用时，对当前界面（focus window）的 `Image` 组件做“Oversized Bitmap ”检测：当图片真实解码尺寸（`RenderedImageInfo`）远大于实际显示尺寸（`FrameRect`）时，会造成不必要的内存占用。检测结果会：
 
 - 写入日志与 JSON 文件（不进入 prompt，不影响模型决策）
 - 在截图上框出问题组件并标注“放大倍率 + 浪费内存”

@@ -2,7 +2,7 @@
 
 本项目是一个“模型驱动的手机自动化”系统：通过获取手机当前屏幕（截图）并让大模型生成下一步操作（Tap/Swipe/Type/Back/Home/Launch 等），再由本机通过设备桥接工具（HarmonyOS 使用 HDC）执行操作，循环迭代直到任务完成或达到步数上限。
 
-除了任务自动化，本项目还集成了 UI 性能问题的离线检测能力（目前实现：HarmonyOS `Image` 组件“大图小用”检测），并提供 Web UI 用于实时执行与历史回放。
+除了任务自动化，本项目还集成了 UI 性能问题的离线检测能力（目前实现：HarmonyOS `Image` 组件“Oversized Bitmap ”检测），并提供 Web UI 用于实时执行与历史回放。
 
 ## 1. 主要能力
 
@@ -10,7 +10,7 @@
 - 支持 HarmonyOS/HDC 设备控制
 - Web UI：实时执行、逐步回放、历史记录与筛选
 - 批量测试：对多个 app 的多条任务进行探索式测试，自动落盘为可回放的 runs
-- 大图小用检测（HarmonyOS）：每步 pre-action UI dump + 解析 + 框选标注 + JSON 产物
+- Oversized Bitmap 检测（HarmonyOS）：每步 pre-action UI dump + 解析 + 框选标注 + JSON 产物
 
 ## 2. 核心流程（单步）
 
@@ -19,7 +19,7 @@
 1) **截图**：从设备获取当前屏幕 PNG（base64 或落盘）
 2) **并行启动两个任务**：
    - **模型请求**：发送 prompt + 截图给 OpenAI 兼容接口，获取 action
-   - **大图小用检测（可选）**：对当前 UI 做 hidumper dump → 解析 ArkUI 树 → 检测并生成标注图
+   - **Oversized Bitmap 检测（可选）**：对当前 UI 做 hidumper dump → 解析 ArkUI 树 → 检测并生成标注图
 3) **等待两者完成**：保证检测对应“执行 action 前的 UI”，同时减少总体等待
 4) **执行 action**：通过 HDC 在设备上执行 Tap/Swipe/Type 等
 5) **记录事件**：把 step 的截图、action、检测结果引用等写入 `events.ndjson` 与 `files/`
@@ -57,7 +57,7 @@ runs 数据默认落在 `docs/deploy/web_runs/`，包含：
 
 Web 为兼容路由参数，会用 `~` 编码多级路径作为 `run_id`（例如：`20260104_125901~jd.hm.mall_t~task01`）。
 
-## 5. 大图小用检测（HarmonyOS）
+## 5. Oversized Bitmap 检测（HarmonyOS）
 
 检测原理、去重与产物结构详见：`docs/image_size_misuse.md`。
 

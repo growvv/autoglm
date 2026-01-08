@@ -73,3 +73,8 @@ web/tsconfig.tsbuildinfo
 # Web run history (generated)
 docs/deploy/web_runs/**
 docs/deploy/batch_app_test/**
+
+# Analysis outputs (generated)
+analysis/*/
+!analysis/*.py
+!analysis/README.md

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import random
@@ -151,7 +152,6 @@ HARMONY_OS_APPS: list[str] = [
     "com.wifiservice.portallogin",
     "com.liuzh.deviceinfo.hmos",
     "com.sinovatech.unicom.ha",
-    "com.cmcc.DigitalHome",
 ]
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -830,7 +830,15 @@ def main() -> int:
                     }
                 )
                 persist_meta({"status": "SKIP", "message": "launch_failed", "ended_at": datetime.now().isoformat(timespec="seconds")})
-                summary_rows.append({"bundle": bundle, "task_index": idx, "run_id": run_id, "status": "SKIP"})
+                summary_rows.append(
+                    {
+                        "bundle": bundle,
+                        "task_index": idx,
+                        "run_id": run_id,
+                        "run_dir": str(run_dir),
+                        "status": "SKIP",
+                    }
+                )
                 continue
 
             persist_event({"type": "start", "ts": now_ts(), "meta": meta})
@@ -1367,7 +1375,15 @@ def main() -> int:
                     "steps": step_index,
                 }
             )
-            summary_rows.append({"bundle": bundle, "task_index": idx, "run_id": run_id, "status": done_status})
+            summary_rows.append(
+                {
+                    "bundle": bundle,
+                    "task_index": idx,
+                    "run_id": run_id,
+                    "run_dir": str(run_dir),
+                    "status": done_status,
+                }
+            )
             try:
                 total_issues = int(image_size_summary.get("total_issues") or 0)
                 total_excess_mb = float(image_size_summary.get("total_excess_mb") or 0.0)
@@ -1379,6 +1395,224 @@ def main() -> int:
                 )
             except Exception:
                 log(f"[run {run_no}/{total_runs}] done status={done_status} steps={step_index} run_dir={run_dir}")
+
+    def _normalize_space(s: str) -> str:
+        return " ".join((s or "").split()).strip()
+
+    def _parse_rendered_metrics(s: str) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for key, pat in (
+            ("width", r"Width:\s*(\d+)"),
+            ("height", r"Height:\s*(\d+)"),
+            ("row_stride", r"Row\s*Stride:\s*(\d+)"),
+            ("row_bytes", r"Row\s*Bytes:\s*(\d+)"),
+            ("byte_count", r"Byte\s*Count:\s*(\d+)"),
+        ):
+            m = re.search(pat, s or "")
+            if not m:
+                continue
+            try:
+                out[key] = int(m.group(1))
+            except Exception:
+                pass
+        return out
+
+    def _issue_key(issue: dict[str, Any]) -> str:
+        pm = issue.get("pixel_map_id")
+        if isinstance(pm, str) and pm.strip():
+            return f"pm:{pm.strip()}"
+
+        fr = issue.get("frame_rect_str")
+        ri = issue.get("rendered_image_info_str")
+        if isinstance(fr, str) and isinstance(ri, str):
+            metrics = _parse_rendered_metrics(ri)
+            required = ("width", "height", "row_stride", "row_bytes", "byte_count")
+            if all(isinstance(metrics.get(k), int) and int(metrics.get(k) or 0) > 0 for k in required):
+                sig = (
+                    f"frame={_normalize_space(fr)}"
+                    f"|w={metrics['width']}"
+                    f"|h={metrics['height']}"
+                    f"|rs={metrics['row_stride']}"
+                    f"|rb={metrics['row_bytes']}"
+                    f"|bc={metrics['byte_count']}"
+                )
+                return f"sig:{sig}"
+
+        # Fallback: stable hash of a few identifying fields (best-effort).
+        payload = {
+            "pixel_map_id": pm,
+            "frame_rect_str": fr,
+            "rendered_image_info_str": ri,
+            "bounds_rect": issue.get("bounds_rect"),
+            "frame_size": issue.get("frame_size"),
+            "rendered_size": issue.get("rendered_size"),
+        }
+        raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        return "hash:" + hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+    # Merge image-size issues across tasks for each app (bundle) and write a final report.
+    try:
+        merged_by_bundle: dict[str, dict[str, Any]] = {}
+        for row in summary_rows:
+            bundle = row.get("bundle")
+            run_dir_str = row.get("run_dir")
+            task_index = row.get("task_index")
+            run_id = row.get("run_id")
+            if not isinstance(bundle, str) or not isinstance(run_dir_str, str) or not run_dir_str:
+                continue
+            if not isinstance(task_index, int):
+                try:
+                    task_index = int(task_index)
+                except Exception:
+                    task_index = 0
+            app = merged_by_bundle.setdefault(
+                bundle,
+                {
+                    "bundle_name": bundle,
+                    "batch_id": batch_id,
+                    "tasks_ran": set(),
+                    "issues_by_key": {},
+                    "total_excess_mb": 0.0,
+                },
+            )
+            app["tasks_ran"].add(task_index)
+
+            issues_by_key: dict[str, dict[str, Any]] = app["issues_by_key"]
+            issues_path = Path(run_dir_str) / "image_size_all_issues.json"
+            if not issues_path.exists():
+                continue
+            try:
+                issues = json.loads(issues_path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(issues, list) or not issues:
+                continue
+            for it in issues:
+                if not isinstance(it, dict):
+                    continue
+                key = _issue_key(it)
+                if key in issues_by_key:
+                    continue
+                issues_by_key[key] = {
+                    "key": key,
+                    "bundle_name": bundle,
+                    "task_index": task_index,
+                    "step_index": it.get("step_index"),
+                    "run_id": run_id,
+                    "run_dir": run_dir_str,
+                    "current_app": it.get("current_app"),
+                    "screenshot_file": it.get("screenshot_file"),
+                    "annotated_screenshot_file": it.get("annotated_screenshot_file"),
+                    "pixel_map_id": it.get("pixel_map_id"),
+                    "frame_rect_str": it.get("frame_rect_str"),
+                    "rendered_image_info_str": it.get("rendered_image_info_str"),
+                    "ratio_x": it.get("ratio_x"),
+                    "excess_mb": it.get("excess_mb"),
+                    "raw_mb": it.get("raw_mb"),
+                    "raw_bytes": it.get("raw_bytes"),
+                    "frame_bytes": it.get("frame_bytes"),
+                    "excess_bytes": it.get("excess_bytes"),
+                    "bounds_rect": it.get("bounds_rect"),
+                    "frame_size": it.get("frame_size"),
+                    "rendered_size": it.get("rendered_size"),
+                }
+                try:
+                    app["total_excess_mb"] = float(app["total_excess_mb"]) + float(it.get("excess_mb") or 0.0)
+                except Exception:
+                    pass
+
+        merged_json_path = report_dir / f"image_size_merged_{batch_id}.json"
+        merged_md_path = report_dir / f"image_size_merged_{batch_id}.md"
+        report_payload: dict[str, Any] = {
+            "batch_id": batch_id,
+            "created_at": iso_now(),
+            "device_id": device_id,
+            "runs_root": str(runs_root),
+            "apps": {},
+        }
+        for bundle, app in merged_by_bundle.items():
+            issues_by_key = app.get("issues_by_key") or {}
+            issues_list = list(issues_by_key.values()) if isinstance(issues_by_key, dict) else []
+            try:
+                issues_list.sort(key=lambda x: float(x.get("excess_mb") or 0.0), reverse=True)
+            except Exception:
+                pass
+
+            tasks_ran = sorted(list(app.get("tasks_ran") or []))
+            try:
+                total_excess_mb = round(float(app.get("total_excess_mb") or 0.0), 3)
+            except Exception:
+                total_excess_mb = 0.0
+
+            report_payload["apps"][bundle] = {
+                "bundle_name": bundle,
+                "batch_id": batch_id,
+                "tasks_ran": tasks_ran,
+                "unique_issues": len(issues_list),
+                "total_excess_mb": total_excess_mb,
+                "issues": issues_list,
+            }
+
+        merged_json_path.write_text(json.dumps(report_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        md_lines: list[str] = []
+        md_lines.append("# Image Size Misuse (Merged by App)")
+        md_lines.append("")
+        md_lines.append(f"- batch_id: {batch_id}")
+        md_lines.append(f"- created_at: {report_payload.get('created_at')}")
+        md_lines.append(f"- device_id: {device_id}")
+        md_lines.append(f"- runs_root: {runs_root}")
+        md_lines.append("")
+        md_lines.append("## Summary")
+        md_lines.append("")
+        md_lines.append("| bundle | tasks | unique_issues | total_excess_mb |")
+        md_lines.append("|---|---:|---:|---:|")
+        for bundle, app in sorted(report_payload["apps"].items(), key=lambda x: x[0]):
+            tasks_ran = app.get("tasks_ran") or []
+            md_lines.append(
+                f"| {bundle} | {len(tasks_ran)} | {app.get('unique_issues', 0)} | {app.get('total_excess_mb', 0.0)} |"
+            )
+        md_lines.append("")
+
+        for bundle, app in sorted(report_payload["apps"].items(), key=lambda x: x[0]):
+            md_lines.append(f"## {bundle}")
+            md_lines.append("")
+            md_lines.append(f"- tasks_ran: {app.get('tasks_ran')}")
+            md_lines.append(f"- unique_issues: {app.get('unique_issues')}")
+            md_lines.append(f"- total_excess_mb: {app.get('total_excess_mb')}")
+            md_lines.append("")
+            md_lines.append("| task | step | excess_mb | ratio_x | pixel_map_id | run_id | screenshot | annotated |")
+            md_lines.append("|---:|---:|---:|---:|---|---|---|---|")
+            for it in (app.get("issues") or [])[:200]:
+                try:
+                    md_lines.append(
+                        "| "
+                        + str(it.get("task_index") or 0)
+                        + " | "
+                        + str(it.get("step_index") or 0)
+                        + " | "
+                        + f"{float(it.get('excess_mb') or 0.0):.3f}"
+                        + " | "
+                        + f"{float(it.get('ratio_x') or 0.0):.2f}"
+                        + " | "
+                        + str(it.get("pixel_map_id") or "")
+                        + " | "
+                        + str(it.get("run_id") or "")
+                        + " | "
+                        + str(it.get("screenshot_file") or "")
+                        + " | "
+                        + str(it.get("annotated_screenshot_file") or "")
+                        + " |"
+                    )
+                except Exception:
+                    continue
+            md_lines.append("")
+
+        merged_md_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+        log(f"Merged image-size report: {merged_md_path}")
+        log(f"Merged image-size json: {merged_json_path}")
+    except Exception as e:
+        log(f"Failed to write merged image-size report: {type(e).__name__}: {e}")
 
     # Write report
     lines: list[str] = []

@@ -78,3 +78,4 @@ docs/deploy/batch_app_test/**
 analysis/*/
 !analysis/*.py
 !analysis/README.md
+!analysis/**/README.md

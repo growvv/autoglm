@@ -103,14 +103,12 @@ def run_method_redirect(
     iteration: int,
     device_id: str | None,
     window_id: str | None,
-    remote_dir: str,
     local_dir: Path,
     timeout: int,
 ) -> CaptureResult:
     start = time.perf_counter()
-    label = f"method1_iter{iteration:02d}"
-    remote_path = f"{remote_dir}/{label}.txt"
-    local_path = local_dir / f"{label}.txt"
+    label = f"method1_iter{iteration:02d}.txt"
+    local_path = local_dir / label
 
     if not window_id:
         return CaptureResult(
@@ -127,16 +125,41 @@ def run_method_redirect(
             error="focus_window_not_found",
         )
 
-    cmd = (
-        _hdc_prefix(device_id)
-        + [
-            "shell",
-            "sh",
-            "-c",
-            f"mkdir -p {remote_dir} && hidumper -s WindowManagerService -a '-w {window_id} -default' > {remote_path}",
-        ]
-    )
-    result = _run(cmd, timeout=timeout)
+    cmd = _hdc_prefix(device_id) + [
+        "shell",
+        "hidumper",
+        "-s",
+        "WindowManagerService",
+        "-a",
+        f"-w {window_id} -default",
+    ]
+
+    local_dir.mkdir(parents=True, exist_ok=True)
+    with local_path.open("w", encoding="utf-8") as fp:
+        try:
+            result = subprocess.run(
+                cmd,
+                stdout=fp,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return CaptureResult(
+                method="redirect",
+                iteration=iteration,
+                success=False,
+                duration_s=time.perf_counter() - start,
+                window_id=window_id,
+                bytes=0,
+                lines=0,
+                node_count=0,
+                image_nodes=0,
+                output_path=str(local_path),
+                error=f"timeout_{timeout}s",
+            )
+
     if result.returncode != 0:
         return CaptureResult(
             method="redirect",
@@ -148,14 +171,13 @@ def run_method_redirect(
             lines=0,
             node_count=0,
             image_nodes=0,
-            output_path=None,
+            output_path=str(local_path),
             error=f"hdc_exit_{result.returncode}",
             extra={"stderr": (result.stderr or "").strip()[-200:]},
         )
 
-    recv_ok = _recv_file(device_id, remote_path, local_path, timeout=timeout)
-    _run(_hdc_prefix(device_id) + ["shell", "rm", "-f", remote_path])
-    if not recv_ok:
+    text = local_path.read_text(encoding="utf-8", errors="replace")
+    if not text.strip():
         return CaptureResult(
             method="redirect",
             iteration=iteration,
@@ -167,10 +189,9 @@ def run_method_redirect(
             node_count=0,
             image_nodes=0,
             output_path=str(local_path),
-            error="recv_failed",
+            error="empty_output",
         )
 
-    text = local_path.read_text(encoding="utf-8", errors="replace")
     size_bytes, lines, nodes = _analyze_text(text)
     images = _count_image_nodes(text)
     return CaptureResult(
@@ -192,13 +213,9 @@ def run_method_stdout(
     iteration: int,
     device_id: str | None,
     window_id: str | None,
-    local_dir: Path,
     timeout: int,
 ) -> CaptureResult:
     start = time.perf_counter()
-    label = f"method2_iter{iteration:02d}.txt"
-    local_path = local_dir / label
-
     if not window_id:
         return CaptureResult(
             method="stdout",
@@ -225,7 +242,6 @@ def run_method_stdout(
     result = _run(cmd, timeout=timeout)
     duration = time.perf_counter() - start
     text = (result.stdout or "") + (result.stderr or "")
-    _write_file(local_path, text)
     if result.returncode != 0 or not text.strip():
         return CaptureResult(
             method="stdout",
@@ -237,7 +253,7 @@ def run_method_stdout(
             lines=text.count("\n"),
             node_count=0,
             image_nodes=0,
-            output_path=str(local_path),
+            output_path=None,
             error=f"hdc_exit_{result.returncode}",
         )
 
@@ -253,7 +269,7 @@ def run_method_stdout(
         lines=lines,
         node_count=nodes,
         image_nodes=images,
-        output_path=str(local_path),
+        output_path=None,
     )
 
 
@@ -476,7 +492,6 @@ def main() -> int:
             iteration=iteration,
             device_id=args.device_id,
             window_id=window_id,
-            remote_dir=args.remote_tmp,
             local_dir=raw_dir,
             timeout=args.timeout,
         )
@@ -487,7 +502,6 @@ def main() -> int:
             iteration=iteration,
             device_id=args.device_id,
             window_id=window_id,
-            local_dir=raw_dir,
             timeout=args.timeout,
         )
         results.append(res2)

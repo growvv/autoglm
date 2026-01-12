@@ -59,3 +59,20 @@
 - **方法三（`--zip`）**：5/5 成功，平均耗时 **1.41 s**，输出体积一致且最快。
 
 所有原始数据（逐次 dump、zip）、结构化统计 (`data/results.json`) 与文字总结 (`report.md`) 均在对应目录，可按需查看。
+
+## 手动测试 
+```
+hdc shell "hidumper -s WindowManagerService -a '-a'"
+```
+0.368 total
+
+```
+time hdc shell "hidumper -s WindowManagerService -a '-w 1100 -default'" > a1.txt
+```
+9.762 total
+
+```
+time hdc shell "hidumper -s WindowManagerService -a '-w 1100 -default'"
+```
+8.925 total
+

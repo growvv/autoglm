@@ -34,124 +34,133 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-
 HARMONY_OS_APPS: list[str] = [
-    # Shopping & E-commerce
-    "com.jd.hm.mall",
-    "com.xunmeng.pinduoduo.hos",
-    "com.taobao.taobao4hmos",
-    "com.tmall.tmall4hmos",
-    "com.vip.hosapp",
-    "com.dewu.hos",
-    "com.taobao.idlefish4ohos",
-    "com.zhuanzhuan.hmoszz",
-    "com.alibaba.wireless_hmos",
-    "cn.samsclub.hm.app",
-    "com.wudaokou.hippo_hmos",
-    "com.100mi.ddmc",
-    "cn.damai.hongmeng",
-    # Finance & Banking
-    "com.alipay.mobile.client",
-    "com.icbc.harmonyclient",
-    "com.ccb.mobilebank.hm",
-    "com.bankabc.openharmonyapp.release",
-    "com.cmbchina.harmony",
-    "com.psbc.mbank.hm",
-    "com.usb.right",
-    "com.pingan.oharm.carowner",
-    # Social & Communication
-    "com.sina.weibo.stage",
-    "com.tencent.mqq",
-    "com.xingin.xhs_hos",
-    "com.larus.nova.hm",
-    "com.baidu.baiduapp",
-    "com.zhihu.hmos",
-    "cn.icheny.wechat",
-    # Office & Productivity
-    "com.dingtalk.hmos",
-    "com.ss.feishu",
-    "com.tencent.meeting.app",
-    "cn.wps.mobileoffice.hap",
-    "com.tencent.docsohos",
-    "com.baidu.netdisk.hmos",
-    "com.qihoo.hms.browser",
-    "com.quark.ohosbrowser",
-    "com.uc.mobile",
-    "com.hos.moonshot.kimichat",
-    "com.tianyancha.skyeye.hm",
-    # Video, Music & Entertainment
-    "com.ss.hm.ugc.aweme",
-    "com.kuaishou.hmapp",
-    "yylx.danmaku.bili",
-    "com.tencent.videohm",
-    "com.qiyi.video.hmy",
-    "com.youku.next",
-    "com.cctv.yangshipin.app.harmonyp",
-    "com.cmcc.cmvideohm",
-    "com.taobao.taobaolive4hmos",
-    "com.tencent.hm.qqmusic",
-    "com.kugou.hmmusic",
-    "com.luna.hm.music",
-    "com.ximalaya.ting.xmharmony",
-    "com.xs.fm.next",
-    "com.hm.cat.readall",
-    "com.dragon.read.next",
-    "com.qimao.novel",
-    "com.taobao.movie.hongmeng",
-    # Life & Local Services
-    "com.sankuai.hmeituan",
-    "com.meituan.takeaway",
-    "me.ele.eleme",
-    "com.sankuai.dianping",
-    "com.wuba.life",
-    "com.beike.hongmeng",
-    "com.anjuke.home",
-    "com.cainiao.cainiao4hmos",
-    "com.lucky.luckincoffee",
-    "com.yumc.kfc.superapp",
-    "com.sunboxsoft.charge.institute.hmos",
-    # Travel & Transport
-    "com.amap.hmapp",
-    "com.tencent.mtthm",
-    "com.sdu.didi.hmos.psnger",
-    "com.ctrip.harmonynext",
-    "com.qunar.hos",
-    "com.tongcheng.hmos",
-    "com.fliggy.hmos",
-    "com.kanyun.hos.leo",
-    "com.kanyun.hos.solar",
-    "com.umetrip.hm.app",
-    "com.htinns.application",
-    "com.droi.tong",
-    "com.easy.hmos.abroad",
-    # News & Information
-    "com.ss.hm.article.news",
-    "com.tencent.hm.news",
-    "com.sina.news.hm.next",
-    "com.ss.dcar.auto",
-    "com.autohome.main",
-    "com.yiche.autoeasyh",
-    "com.hupu.heroes",
-    "com.zhibo8.hmclient",
-    # Photo & Video Editing
-    "com.meitu.meitupic",
-    "com.meitu.beautycam",
-    "com.app.xt.retouch",
-    "com.lemon.hm.lv",
-    "com.jinrishuiyinxiangji.camera",
-    # Education
-    "com.zuoyebang.homework",
-    "com.kuaiduizuoye.hm",
-    "com.baicizhan.bcz.hm",
-    "com.hm.youdao",
-    "com.ihuman.words",
-    "com.jiaxiao.driveharmony",
-    "com.sinyee.babybus.recommendapp.hos",
-    # Tools & System
-    "com.xunlei.thunder",
-    "com.wifiservice.portallogin",
-    "com.liuzh.deviceinfo.hmos",
-    "com.sinovatech.unicom.ha",
+    # Shopping & E-commerce (购物与电商)
+    "com.jd.hm.mall",                # 京东 (JD.com)
+    "com.xunmeng.pinduoduo.hos",     # 拼多多 (Pinduoduo)
+    "com.taobao.taobao4hmos",        # 淘宝 (Taobao)
+    "com.tmall.tmall4hmos",          # 天猫 (Tmall)
+    "com.vip.hosapp",                # 唯品会 (Vipshop)
+    "com.dewu.hos",                  # 得物 (Poizon/Dewu)
+    "com.taobao.idlefish4ohos",      # 闲鱼 (Idle Fish)
+    "com.zhuanzhuan.hmoszz",         # 转转 (Zhuanzhuan)
+    "com.alibaba.wireless_hmos",     # 1688 (阿里巴巴)
+    "cn.samsclub.hm.app",            # 山姆会员商店 (Sam's Club)
+    "com.wudaokou.hippo_hmos",       # 盒马 (Freshippo/Hema)
+    "com.100mi.ddmc",                # 叮咚买菜 (Dingdong Maicai)
+    "cn.damai.hongmeng",             # 大麦 (Damai)
+
+    # Finance & Banking (金融与银行)
+    "com.alipay.mobile.client",            # 支付宝 (Alipay)
+    "com.icbc.harmonyclient",              # 中国工商银行 (ICBC)
+    "com.ccb.mobilebank.hm",               # 中国建设银行 (CCB)
+    "com.bankabc.openharmonyapp.release",  # 中国农业银行 (ABC)
+    "com.cmbchina.harmony",                # 招商银行 (CMB)
+    "com.psbc.mbank.hm",                   # 邮储银行 (PSBC)
+    "com.usb.right",                       # 北京银行 (Bank of Beijing - 京彩生活)
+    "com.pingan.oharm.carowner",           # 平安好车主 (Ping An Auto Owner)
+
+    # Social & Communication (社交与通讯)
+    "com.sina.weibo.stage",          # 微博 (Weibo)
+    "com.tencent.mqq",               # QQ
+    "com.xingin.xhs_hos",            # 小红书 (Xiaohongshu/Red)
+    "com.larus.nova.hm",             # Soul
+    "com.baidu.baiduapp",            # 百度 (Baidu App)
+    "com.zhihu.hmos",                # 知乎 (Zhihu)
+    "cn.icheny.wechat",              # 微信 (WeChat - 鸿蒙原生版)
+
+    # Office & Productivity (办公与效率)
+    "com.dingtalk.hmos",             # 钉钉 (DingTalk)
+    "com.ss.feishu",                 # 飞书 (Lark/Feishu)
+    "com.tencent.meeting.app",       # 腾讯会议 (Tencent Meeting/VooV)
+    "cn.wps.mobileoffice.hap",       # WPS Office
+    "com.tencent.docsohos",          # 腾讯文档 (Tencent Docs)
+    "com.baidu.netdisk.hmos",        # 百度网盘 (Baidu Netdisk)
+    "com.qihoo.hms.browser",         # 360浏览器 (360 Browser)
+    "com.quark.ohosbrowser",         # 夸克 (Quark Browser)
+    "com.uc.mobile",                 # UC浏览器 (UC Browser)
+    "com.hos.moonshot.kimichat",     # Kimi智能助手 (Moonshot AI)
+    "com.tianyancha.skyeye.hm",      # 天眼查 (Tianyancha)
+
+    # Video, Music & Entertainment (影音娱乐)
+    "com.ss.hm.ugc.aweme",           # 抖音 (Douyin/TikTok)
+    "com.kuaishou.hmapp",            # 快手 (Kuaishou)
+    "yylx.danmaku.bili",             # 哔哩哔哩 (Bilibili)
+    "com.tencent.videohm",           # 腾讯视频 (Tencent Video)
+    "com.qiyi.video.hmy",            # 爱奇艺 (iQIYI)
+    "com.youku.next",                # 优酷 (Youku)
+    "com.cctv.yangshipin.app.harmonyp", # 央视频 (Yangshipin/CCTV)
+    "com.cmcc.cmvideohm",            # 咪咕视频 (Migu Video)
+    "com.taobao.taobaolive4hmos",    # 淘宝直播 (Taobao Live)
+    "com.tencent.hm.qqmusic",        # QQ音乐 (QQ Music)
+    "com.kugou.hmmusic",             # 酷狗音乐 (Kugou Music)
+    "com.luna.hm.music",             # 酷我音乐 (Kuwo Music)
+    "com.ximalaya.ting.xmharmony",   # 喜马拉雅 (Ximalaya)
+    "com.xs.fm.next",                # 番茄畅听 (Fanqie Listen)
+    "com.hm.cat.readall",            # 猫耳FM (Missevan/Maoer FM)
+    "com.dragon.read.next",          # 番茄免费小说 (Fanqie Novel)
+    "com.qimao.novel",               # 七猫免费小说 (Qimao Novel)
+    "com.taobao.movie.hongmeng",     # 淘票票 (Tao Piao Piao)
+
+    # Life & Local Services (生活服务)
+    "com.sankuai.hmeituan",          # 美团 (Meituan)
+    "com.meituan.takeaway",          # 美团外卖 (Meituan Waimai)
+    "me.ele.eleme",                  # 饿了么 (Ele.me)
+    "com.sankuai.dianping",          # 大众点评 (Dianping)
+    "com.wuba.life",                 # 58同城 (58.com)
+    "com.beike.hongmeng",            # 贝壳找房 (Beike)
+    "com.anjuke.home",               # 安居客 (Anjuke)
+    "com.cainiao.cainiao4hmos",      # 菜鸟 (Cainiao)
+    "com.lucky.luckincoffee",        # 瑞幸咖啡 (Luckin Coffee)
+    "com.yumc.kfc.superapp",         # 肯德基 (KFC)
+    "com.sunboxsoft.charge.institute.hmos", # 网上国网 (State Grid / e-Charging)
+
+    # Travel & Transport (出行与旅游)
+    "com.amap.hmapp",                # 高德地图 (Amap/Gaode)
+    "com.tencent.mtthm",             # 腾讯地图 (Tencent Maps)
+    "com.sdu.didi.hmos.psnger",      # 滴滴出行 (Didi Chuxing)
+    "com.ctrip.harmonynext",         # 携程旅行 (Ctrip)
+    "com.qunar.hos",                 # 去哪儿旅行 (Qunar)
+    "com.tongcheng.hmos",            # 同程旅行 (Tongcheng Travel)
+    "com.fliggy.hmos",               # 飞猪 (Fliggy)
+    "com.kanyun.hos.leo",            # 飞常准 (VariFlight - 可能是主包或特定模块)
+    "com.kanyun.hos.solar",          # 飞常准 (VariFlight - 对应企业版或Pro版)
+    "com.umetrip.hm.app",            # 航旅纵横 (Umetrip)
+    "com.htinns.application",        # 华住会 (Huazhu Hotels)
+    "com.droi.tong",                 # 交管12123 (Traffic Management)
+    "com.easy.hmos.abroad",          # 无忧行 (JegoTrip/China Mobile International)
+
+    # News & Information (新闻资讯)
+    "com.ss.hm.article.news",        # 今日头条 (Toutiao)
+    "com.tencent.hm.news",           # 腾讯新闻 (Tencent News)
+    "com.sina.news.hm.next",         # 新浪新闻 (Sina News)
+    "com.ss.dcar.auto",              # 懂车帝 (Dongchedi)
+    "com.autohome.main",             # 汽车之家 (Autohome)
+    "com.yiche.autoeasyh",           # 易车 (Bitauto/Yiche)
+    "com.hupu.heroes",               # 虎扑 (Hupu)
+    "com.zhibo8.hmclient",           # 直播吧 (Zhibo8)
+
+    # Photo & Video Editing (摄影与修图)
+    "com.meitu.meitupic",            # 美图秀秀 (Meitu)
+    "com.meitu.beautycam",           # 美颜相机 (BeautyCam)
+    "com.app.xt.retouch",            # 醒图 (Xingtu/Wake)
+    "com.lemon.hm.lv",               # 剪映 (CapCut CN/Jianying)
+    "com.jinrishuiyinxiangji.camera", # 今日水印相机 (Watermark Camera)
+
+    # Education (教育学习)
+    "com.zuoyebang.homework",        # 作业帮 (Zuoyebang)
+    "com.kuaiduizuoye.hm",           # 快对 (Kuaiduizuoye)
+    "com.baicizhan.bcz.hm",          # 百词斩 (Baicizhan)
+    "com.hm.youdao",                 # 网易有道词典 (Youdao Dictionary)
+    "com.ihuman.words",              # 洪恩识字 (iHuman)
+    "com.jiaxiao.driveharmony",      # 驾考宝典 (Jiakaobaodian)
+    "com.sinyee.babybus.recommendapp.hos", # 宝宝巴士 (BabyBus)
+
+    # Tools & System (工具与系统)
+    "com.xunlei.thunder",            # 迅雷 (Xunlei)
+    "com.wifiservice.portallogin",   # WiFi万能钥匙 (WiFi Master)
+    "com.liuzh.deviceinfo.hmos",     # 设备配置/设备信息 (Device Info)
+    "com.sinovatech.unicom.ha",      # 中国联通 (China Unicom)
 ]
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

@@ -2,7 +2,7 @@
 
 import json
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from phone_agent.actions import ActionHandler
@@ -11,6 +11,14 @@ from phone_agent.config import get_messages, get_system_prompt
 from phone_agent.device_factory import get_device_factory
 from phone_agent.model import ModelClient, ModelConfig
 from phone_agent.model.client import MessageBuilder
+
+
+STEP_SHARE_SHEET_TARGET_NAMES = {"淘宝", "天猫"}
+STEP_SHARE_SHEET_TARGET_PACKAGES = {
+    "com.taobao.taobao",
+    "com.taobao.taobao4hmos",
+    "com.tmall.tmall4hmos",
+}
 
 
 @dataclass
@@ -22,6 +30,8 @@ class AgentConfig:
     lang: str = "cn"
     system_prompt: str | None = None
     verbose: bool = True
+    back_dismiss_system_share_sheet_after_screenshot: bool = False
+    share_sheet_back_fallback_targets: tuple[str, ...] = field(default_factory=tuple)
 
     def __post_init__(self):
         if self.system_prompt is None:
@@ -37,6 +47,7 @@ class StepResult:
     action: dict[str, Any] | None
     thinking: str
     message: str | None = None
+    screenshot_base64: str | None = None
 
 
 class PhoneAgent:
@@ -133,6 +144,41 @@ class PhoneAgent:
         self._context = []
         self._step_count = 0
 
+    def _share_sheet_back_fallback_targets(self, current_app: str | None) -> set[str]:
+        targets = {
+            str(item).strip()
+            for item in self.agent_config.share_sheet_back_fallback_targets
+            if str(item).strip()
+        }
+        if isinstance(current_app, str) and current_app.strip():
+            targets.add(current_app.strip())
+        return targets
+
+    def _should_dismiss_system_share_sheet_after_screenshot(self, current_app: str | None) -> bool:
+        if not self.agent_config.back_dismiss_system_share_sheet_after_screenshot:
+            return False
+        targets = self._share_sheet_back_fallback_targets(current_app)
+        return bool(targets & (STEP_SHARE_SHEET_TARGET_NAMES | STEP_SHARE_SHEET_TARGET_PACKAGES))
+
+    def _dismiss_system_share_sheet_after_screenshot(self, device_factory: Any) -> None:
+        try:
+            device_factory.back(self.agent_config.device_id)
+        except Exception:
+            if self.agent_config.verbose:
+                traceback.print_exc()
+
+    def _capture_step_screen_state(self, device_factory: Any) -> tuple[Any, str]:
+        screenshot = device_factory.get_screenshot(self.agent_config.device_id)
+        current_app = device_factory.get_current_app(self.agent_config.device_id)
+        if not self._should_dismiss_system_share_sheet_after_screenshot(current_app):
+            return screenshot, current_app
+
+        self._dismiss_system_share_sheet_after_screenshot(device_factory)
+        screenshot = device_factory.get_screenshot(self.agent_config.device_id)
+        current_app = device_factory.get_current_app(self.agent_config.device_id)
+        self._dismiss_system_share_sheet_after_screenshot(device_factory)
+        return screenshot, current_app
+
     def _execute_step(
         self, user_prompt: str | None = None, is_first: bool = False
     ) -> StepResult:
@@ -141,8 +187,7 @@ class PhoneAgent:
 
         # Capture current screen state
         device_factory = get_device_factory()
-        screenshot = device_factory.get_screenshot(self.agent_config.device_id)
-        current_app = device_factory.get_current_app(self.agent_config.device_id)
+        screenshot, current_app = self._capture_step_screen_state(device_factory)
 
         # Build messages
         if is_first:
@@ -184,6 +229,7 @@ class PhoneAgent:
                 action=None,
                 thinking="",
                 message=f"Model error: {e}",
+                screenshot_base64=screenshot.base64_data,
             )
 
         # Parse action from response
@@ -240,6 +286,7 @@ class PhoneAgent:
             action=action,
             thinking=response.thinking,
             message=result.message or action.get("message"),
+            screenshot_base64=screenshot.base64_data,
         )
 
     @property

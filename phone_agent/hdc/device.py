@@ -1,5 +1,6 @@
 """Device control utilities for HarmonyOS automation."""
 
+import math
 import os
 import subprocess
 import time
@@ -149,14 +150,15 @@ def swipe(
 
     hdc_prefix = _get_hdc_prefix(device_id)
 
+    distance = math.sqrt((start_x - end_x) ** 2 + (start_y - end_y) ** 2)
     if duration_ms is None:
-        # Calculate duration based on distance
-        dist_sq = (start_x - end_x) ** 2 + (start_y - end_y) ** 2
-        duration_ms = int(dist_sq / 1000)
-        duration_ms = max(500, min(duration_ms, 1000))  # Clamp between 500-1000ms
+        duration_ms = int(distance**2 / 1000)
+    duration_ms = max(500, min(duration_ms, 1000))  # Clamp between 500-1000ms
+    swipe_velocity_pps = int((distance / duration_ms) * 1000)
+    swipe_velocity_pps = max(500, min(swipe_velocity_pps, 40000))  # Clamp between 500-40000 pps
 
     # HarmonyOS uses uitest uiInput swipe
-    # Format: swipe startX startY endX endY duration
+    # Format: swipe startX startY endX endY swipeVelocityPps_
     _run_hdc_command(
         hdc_prefix
         + [
@@ -168,7 +170,7 @@ def swipe(
             str(start_y),
             str(end_x),
             str(end_y),
-            str(duration_ms),
+            str(swipe_velocity_pps),
         ],
         capture_output=True,
     )
